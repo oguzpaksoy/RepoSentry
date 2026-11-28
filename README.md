@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/oguzpaksoy/RepoSentry/actions/workflows/ci.yml/badge.svg)](https://github.com/oguzpaksoy/RepoSentry/actions/workflows/ci.yml)
 
-**RepoSentry** is a small .NET CLI that gives reviewers a repeatable first-pass report for a repository. It checks for project signals that are easy to miss in LLM-generated changes: documentation, license, tests, CI, and a recognizable project manifest. Optional native checks can run supported test commands without invoking a shell.
+**RepoSentry** is a small .NET CLI that gives reviewers a repeatable first-pass report for a repository. It checks common project hygiene and supports repository-specific policies for required files and forbidden paths.
 
 ## Quick start
 
@@ -11,7 +11,22 @@ dotnet run --project RepoSentry.csproj -- inspect .
 dotnet run --project RepoSentry.csproj -- validate . --strict --json
 ```
 
-Add `--run-checks` to run supported native commands (`dotnet test`, `go test ./...`, or `npm test`). Commands run with a three-minute timeout. The tool never installs packages and never modifies the inspected repository.
+`validate` exits non-zero when a policy check fails. With `--strict`, warnings also fail validation. Add `--run-checks` to run supported native commands (`dotnet test`, `go test ./...`, or `npm test`). Each command has a three-minute timeout. The tool never installs packages and never modifies the inspected repository.
+
+## Repository policy
+
+Create a `.reposentry.json` at the repository root:
+
+```json
+{
+  "requiredFiles": ["README.md", "LICENSE", "src/app.cs"],
+  "forbiddenPaths": [".env", ".env.*", "*.pem", "secrets/**"]
+}
+```
+
+Required paths are exact repository-relative file paths. Forbidden paths support `*` within a path segment and `**` for zero or more directory segments. Policy paths must be relative and cannot contain `.` or `..` segments. Invalid policy JSON and unsafe paths fail validation.
+
+The checked-in policy validates RepoSentry's own essential files and flags common local secret files. It checks path names only; it does not inspect file contents.
 
 ## Exit codes
 
@@ -23,19 +38,19 @@ Add `--run-checks` to run supported native commands (`dotnet test`, `go test ./.
 
 - Uses only the .NET 8 base class library; no NuGet dependencies
 - Emits readable terminal output or machine-readable JSON
-- Skips common generated directories and caps traversal at 10,000 files
-- Treats missing project hygiene as warnings; `--strict` makes warnings actionable in CI
+- Skips common generated directories and symbolic links; caps traversal at 10,000 files
+- Supports JSON policy rules for repository-specific validation
+- Native checks are opt-in because they execute repository-defined build/test behavior
 
 ## Scope and limitations
 
-This is a first-pass repository hygiene validator, not a code-quality oracle or security scanner. It does not evaluate model reasoning, inspect secrets, or prove that code is correct. Native checks are opt-in because they execute repository-defined build/test behavior.
+This is a first-pass repository hygiene validator, not a code-quality oracle or full security scanner. It does not evaluate model reasoning, inspect file contents for secrets, or prove that code is correct.
 
 ## Roadmap
 
-- Add policy files for project-specific required checks
 - Produce GitHub Actions annotations and SARIF output
 - Add deterministic checks for changed-file scope and patch size
-- Add integration tests for traversal limits, JSON output, and process timeouts
+- Add tests for policy globbing, traversal limits, JSON output, and process timeouts
 
 ## License
 

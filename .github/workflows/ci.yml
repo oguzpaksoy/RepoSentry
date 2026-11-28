@@ -3,7 +3,7 @@ on:
   push:
   pull_request:
 jobs:
-  build:
+  build-and-validate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -11,3 +11,4 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - run: dotnet build RepoSentry.csproj --configuration Release --nologo
+      - run: dotnet run --project RepoSentry.csproj --configuration Release --no-build -- validate . --json

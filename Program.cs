@@ -1,7 +1,8 @@
 using System.Diagnostics;
+using System.IO.Enumeration;
 using System.Text.Json;
 
-const string Version = "0.1.0";
+const string Version = "0.2.0";
 var argsList = args.ToList();
 if (argsList.Count == 0 || argsList.Contains("--help") || argsList.Contains("-h"))
 {
@@ -62,12 +63,14 @@ static void PrintReport(RepositoryReport report)
 
 internal sealed record CheckResult(string Name, string Status, string Message);
 internal sealed record RepositoryReport(string Repository, int Score, IReadOnlyList<CheckResult> Checks);
+internal sealed record RepositoryPolicy(List<string>? RequiredFiles, List<string>? ForbiddenPaths);
 
 internal static class RepositoryInspector
 {
     private static readonly HashSet<string> IgnoredDirectories = new(StringComparer.OrdinalIgnoreCase)
         { ".git", "bin", "obj", "node_modules", "vendor", "dist", "build" };
     private const int MaxFiles = 10000;
+    private const string PolicyFileName = ".reposentry.json";
 
     public static async Task<RepositoryReport> InspectAsync(string root, bool runChecks)
     {
@@ -78,10 +81,11 @@ internal static class RepositoryInspector
         AddFileCheck(checks, names, "License", p => Path.GetFileName(p).StartsWith("LICENSE", StringComparison.OrdinalIgnoreCase), "A license makes reuse terms explicit.");
         AddFileCheck(checks, names, ".gitignore", p => Path.GetFileName(p).Equals(".gitignore", StringComparison.OrdinalIgnoreCase), "Ignore generated files and local secrets.");
         AddFileCheck(checks, names, "CI workflow", p => p.StartsWith(".github/workflows/", StringComparison.OrdinalIgnoreCase), "Automated checks give reviewers a repeatable signal.");
-        AddFileCheck(checks, names, "Project manifest", p => IsManifest(p), "A recognized manifest makes the project stack discoverable.");
-        AddFileCheck(checks, names, "Tests", p => IsTestFile(p), "Add focused tests for behavior that can regress.");
+        AddFileCheck(checks, names, "Project manifest", IsManifest, "A recognized manifest makes the project stack discoverable.");
+        AddFileCheck(checks, names, "Tests", IsTestFile, "Add focused tests for behavior that can regress.");
         AddFileCheck(checks, names, "Contribution notes", p => Path.GetFileName(p).Equals("CONTRIBUTING.md", StringComparison.OrdinalIgnoreCase), "Contribution notes describe how to run and review changes.");
 
+        ApplyPolicy(root, names, checks);
         if (files.Length >= MaxFiles)
             checks.Add(new CheckResult("Scan limit", "warn", $"Inspection stopped at {MaxFiles} files; generated folders may need to be excluded."));
         if (runChecks)
@@ -89,6 +93,104 @@ internal static class RepositoryInspector
 
         var score = Math.Clamp(checks.Sum(c => c.Status switch { "pass" => 14, "warn" => 5, "fail" => 0, _ => 0 }), 0, 100);
         return new RepositoryReport(Path.GetFullPath(root), score, checks);
+    }
+
+    private static void ApplyPolicy(string root, string[] paths, List<CheckResult> checks)
+    {
+        var policyPath = Path.Combine(root, PolicyFileName);
+        if (!File.Exists(policyPath)) return;
+
+        RepositoryPolicy? policy;
+        try
+        {
+            policy = JsonSerializer.Deserialize<RepositoryPolicy>(File.ReadAllText(policyPath),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        }
+        catch (JsonException ex)
+        {
+            checks.Add(new CheckResult("Policy file", "fail", $"Invalid JSON in {PolicyFileName}: {ex.Message}"));
+            return;
+        }
+        catch (IOException ex)
+        {
+            checks.Add(new CheckResult("Policy file", "fail", $"Could not read {PolicyFileName}: {ex.Message}"));
+            return;
+        }
+
+        if (policy is null)
+        {
+            checks.Add(new CheckResult("Policy file", "fail", $"{PolicyFileName} must contain a JSON object."));
+            return;
+        }
+
+        var requiredFiles = policy.RequiredFiles ?? [];
+        var forbiddenPaths = policy.ForbiddenPaths ?? [];
+        if (!TryNormalizePatterns(requiredFiles, out var normalizedRequired, out var error) ||
+            !TryNormalizePatterns(forbiddenPaths, out var normalizedForbidden, out error))
+        {
+            checks.Add(new CheckResult("Policy file", "fail", error));
+            return;
+        }
+        checks.Add(new CheckResult("Policy file", "pass", $"Loaded {requiredFiles.Count} required-file and {forbiddenPaths.Count} forbidden-path rules."));
+
+        foreach (var required in normalizedRequired)
+        {
+            var found = paths.Contains(required, StringComparer.OrdinalIgnoreCase);
+            checks.Add(found
+                ? new CheckResult($"Required file: {required}", "pass", "Found.")
+                : new CheckResult($"Required file: {required}", "fail", "Required path is missing."));
+        }
+
+        var matches = paths.Where(path => normalizedForbidden.Any(pattern => MatchesPath(pattern, path))).ToArray();
+        checks.Add(matches.Length == 0
+            ? new CheckResult("Forbidden paths", "pass", $"No paths matched {forbiddenPaths.Count} forbidden-path rules.")
+            : new CheckResult("Forbidden paths", "fail", $"Forbidden paths found: {string.Join(", ", matches)}"));
+    }
+
+    private static bool TryNormalizePatterns(List<string> patterns, out string[] normalized, out string error)
+    {
+        var result = new List<string>(patterns.Count);
+        foreach (var raw in patterns)
+        {
+            var pattern = raw?.Trim().Replace('\\', '/') ?? "";
+            var segments = pattern.Split('/');
+            if (pattern.Length == 0 || pattern.StartsWith('/') || pattern.Contains(':') ||
+                segments.Any(segment => segment is ".." or "." or ""))
+            {
+                normalized = [];
+                error = $"Policy paths must be non-empty relative paths without '.', '..', empty segments, or drive prefixes: '{raw}'.";
+                return false;
+            }
+            result.Add(pattern);
+        }
+        normalized = result.ToArray();
+        error = "";
+        return true;
+    }
+
+    private static bool MatchesPath(string pattern, string path)
+    {
+        var patternSegments = pattern.Split('/');
+        var pathSegments = path.Split('/');
+        var memo = new Dictionary<(int Pattern, int Path), bool>();
+        return Match(0, 0);
+
+        bool Match(int patternIndex, int pathIndex)
+        {
+            if (memo.TryGetValue((patternIndex, pathIndex), out var cached)) return cached;
+            bool result;
+            if (patternIndex == patternSegments.Length)
+                result = pathIndex == pathSegments.Length;
+            else if (patternSegments[patternIndex] == "**")
+                result = Match(patternIndex + 1, pathIndex) ||
+                    (pathIndex < pathSegments.Length && Match(patternIndex, pathIndex + 1));
+            else
+                result = pathIndex < pathSegments.Length &&
+                    FileSystemName.MatchesSimpleExpression(patternSegments[patternIndex], pathSegments[pathIndex], ignoreCase: true) &&
+                    Match(patternIndex + 1, pathIndex + 1);
+            memo[(patternIndex, pathIndex)] = result;
+            return result;
+        }
     }
 
     private static IEnumerable<string> EnumerateFiles(string root)
@@ -107,7 +209,9 @@ internal static class RepositoryInspector
             {
                 FileAttributes attributes;
                 try { attributes = File.GetAttributes(entry); }
+                catch (UnauthorizedAccessException) { continue; }
                 catch (IOException) { continue; }
+                if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
                 if ((attributes & FileAttributes.Directory) != 0)
                 {
                     if (!IgnoredDirectories.Contains(Path.GetFileName(entry))) pending.Push(entry);
@@ -178,8 +282,7 @@ internal static class RepositoryInspector
 
     private static string? FindNearestManifestDirectory(string root, string[] paths, string manifestPattern)
     {
-        var candidate = paths.FirstOrDefault(p => manifestPattern == "*.sln" ? p.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) : Path.GetFileName(p).Equals(manifestPattern, StringComparison.OrdinalIgnoreCase));
+        var candidate = paths.FirstOrDefault(p => manifestPattern == "csharp" ? (p.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) : Path.GetFileName(p).Equals(manifestPattern, StringComparison.OrdinalIgnoreCase));
         return candidate is null ? null : Path.GetDirectoryName(Path.Combine(root, candidate.Replace('/', Path.DirectorySeparatorChar)));
     }
 }
-

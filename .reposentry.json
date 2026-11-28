@@ -1,0 +1,16 @@
+{
+  "requiredFiles": [
+    "README.md",
+    "LICENSE",
+    "RepoSentry.csproj",
+    ".github/workflows/ci.yml"
+  ],
+  "forbiddenPaths": [
+    ".env",
+    ".env.*",
+    "*.pem",
+    "id_rsa",
+    "id_ed25519",
+    "secrets/**"
+  ]
+}
