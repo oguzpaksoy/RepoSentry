@@ -28,6 +28,14 @@ Required paths are exact repository-relative file paths. Forbidden paths support
 
 The checked-in policy validates RepoSentry's own essential files and flags common local secret files. It checks path names only; it does not inspect file contents.
 
+## Tests
+
+```sh
+dotnet test tests/RepoSentry.Tests/RepoSentry.Tests.csproj
+```
+
+The suite covers required-file checks, `*` and `**` forbidden-path matching, unsafe relative paths, malformed JSON, and the optional-policy behavior.
+
 ## Exit codes
 
 - `0`: inspection completed; validation passed under the selected mode
@@ -36,7 +44,7 @@ The checked-in policy validates RepoSentry's own essential files and flags commo
 
 ## Design notes
 
-- Uses only the .NET 8 base class library; no NuGet dependencies
+- Uses only the .NET 8 base class library; no NuGet dependencies in the CLI
 - Emits readable terminal output or machine-readable JSON
 - Skips common generated directories and symbolic links; caps traversal at 10,000 files
 - Supports JSON policy rules for repository-specific validation
@@ -50,7 +58,7 @@ This is a first-pass repository hygiene validator, not a code-quality oracle or 
 
 - Produce GitHub Actions annotations and SARIF output
 - Add deterministic checks for changed-file scope and patch size
-- Add tests for policy globbing, traversal limits, JSON output, and process timeouts
+- Extend coverage for traversal limits, JSON output, and process timeouts
 
 ## License
 

@@ -11,4 +11,6 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - run: dotnet build RepoSentry.csproj --configuration Release --nologo
+      - run: dotnet test tests/RepoSentry.Tests/RepoSentry.Tests.csproj --configuration Release --nologo
       - run: dotnet run --project RepoSentry.csproj --configuration Release --no-build -- validate . --json
+
